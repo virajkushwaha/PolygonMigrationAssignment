@@ -564,270 +564,31 @@ class PolygonAPI:
             logger.error(f"Error during compilation: {e}")
             return None
 
-    def upload_custom_checker_to_azure(self, problem_id, azure_account_url, azure_tenant_id, azure_client_id, azure_username, azure_password, container_name, db_problem_id=None):
+    def upload_custom_checker(self, problem_id, storage, db_problem_id=None):
         """
-        Fetches, compiles, and uploads custom checker to Azure Blob Storage.
-        
+        Fetches, compiles, and uploads a custom checker using a StorageProvider.
+
         Args:
             problem_id (str): The Polygon problem ID.
-            azure_account_url (str): Azure Storage Account URL.
-            azure_tenant_id (str): Azure Tenant ID.
-            azure_client_id (str): Azure Client ID.
-            azure_username (str): Azure username.
-            azure_password (str): Azure password.
-            container_name (str): Azure Blob container name.
-            db_problem_id (str, optional): The database problem ID for naming. Defaults to None.
+            storage (StorageProvider): Cloud storage provider adapter instance.
+            db_problem_id (str, optional): Database problem ID for naming. Defaults to None.
         """
-        sys.path.append('.')
-        from problems.AzureTestcase import AzureBlobManager
-        
-        logger.info("Processing custom checker for problem %s", problem_id)
-        
-        # Get custom checker info
+        logger.info("Processing custom checker for problem %s (%s)", problem_id, storage.display_name)
+
         checker_info = self.get_custom_checker_info(problem_id)
         if not checker_info:
             logger.info("No custom checker found for problem %s", problem_id)
             return
-        
+
         logger.info("Custom checker info retrieved: %s", checker_info)
-        
-        # Fetch custom checker source code
+
         source_code = self.fetch_custom_checker_file(problem_id, checker_info['name'])
         if not source_code:
             logger.error("Failed to fetch custom checker source code")
             return
-        
+
         logger.info("Custom checker source code fetched successfully, length: %d", len(source_code))
-        
-        # Use CUSTOM_CHECKER_DIR from environment if available
-        checker_dir = settings.CUSTOM_CHECKER_DIR
-        logger.info("Initializing Azure Blob Manager for custom checker upload")
-        blob_manager = AzureBlobManager(
-            account_url=azure_account_url,
-            tenant_id=azure_tenant_id,
-            client_id=azure_client_id,
-            username=azure_username,
-            password=azure_password
-        )
-        
-        if checker_dir:
-            if not os.path.exists(checker_dir):
-                os.makedirs(checker_dir, exist_ok=True)
-            temp_dir = checker_dir
 
-            # Compile the custom checker
-            binary_path = self.compile_custom_checker(source_code, temp_dir)
-            if not binary_path:
-                logger.warning("Failed to compile custom checker, uploading source code instead")
-                # Upload source code as fallback
-                try:                    
-                    problem_id_for_naming = db_problem_id if db_problem_id is not None else problem_id
-                    blob_name = f"test_cases/{problem_id_for_naming}/custom_checker.cpp"
-                                        
-                    blob_client = blob_manager.blob_service_client.get_blob_client(
-                        container=container_name, 
-                        blob=blob_name
-                    )
-                    blob_client.upload_blob(source_code.encode('utf-8'), overwrite=True)
-                    logger.info(f"Uploaded custom checker source code to {blob_name}")
-                    return
-                except Exception as e:
-                    logger.error(f"Error uploading custom checker source code: {e}")
-                    return
-            
-            logger.info("Custom checker compiled successfully at: %s", binary_path)
-            
-            # Read the compiled binary
-            try:
-                with open(binary_path, 'rb') as f:
-                    binary_data = f.read()
-                logger.info("Binary file read successfully, size: %d bytes", len(binary_data))
-            except Exception as e:
-                logger.error(f"Error reading compiled binary: {e}")
-                return
-            
-            problem_id_for_naming = db_problem_id if db_problem_id is not None else problem_id
-            
-            # Use the same OS detection logic for Azure blob name
-            if sys.platform.startswith('win'):
-                blob_filename = 'custom_checker.exe'
-            else:
-                blob_filename = 'custom_checker'
-            
-            blob_name = f"test_cases/{problem_id_for_naming}/{blob_filename}"
-            
-            logger.info("Uploading custom checker to blob: %s", blob_name)
-            
-            try:
-                blob_client = blob_manager.blob_service_client.get_blob_client(
-                    container=container_name, 
-                    blob=blob_name
-                )
-                blob_client.upload_blob(binary_data, overwrite=True)
-                logger.info(f"Successfully uploaded custom checker to {blob_name}")
-            except Exception as e:
-                logger.error(f"Error uploading custom checker: {e}")
-                logger.error(f"Container: {container_name}, Blob: {blob_name}")
-                logger.error(f"Binary size: {len(binary_data)} bytes")
-        else:
-            # Fallback to temporary directory if CUSTOM_CHECKER_DIR is not set
-            with tempfile.TemporaryDirectory() as temp_dir:
-                logger.info("Created temporary directory for compilation: %s", temp_dir)
-                # Compile the custom checker
-                binary_path = self.compile_custom_checker(source_code, temp_dir)
-                if not binary_path:
-                    logger.warning("Failed to compile custom checker, uploading source code instead")
-                    # Upload source code as fallback
-                    try:                        
-                        problem_id_for_naming = db_problem_id if db_problem_id is not None else problem_id
-                        blob_name = f"test_cases/{problem_id_for_naming}/custom_checker.cpp"
-                                            
-                        blob_client = blob_manager.blob_service_client.get_blob_client(
-                            container=container_name, 
-                            blob=blob_name
-                        )
-                        blob_client.upload_blob(source_code.encode('utf-8'), overwrite=True)
-                        logger.info(f"Uploaded custom checker source code to {blob_name}")
-                        return
-                    except Exception as e:
-                        logger.error(f"Error uploading custom checker source code: {e}")
-                        return
-                
-                logger.info("Custom checker compiled successfully at: %s", binary_path)
-                
-                # Read the compiled binary
-                try:
-                    with open(binary_path, 'rb') as f:
-                        binary_data = f.read()
-                    logger.info("Binary file read successfully, size: %d bytes", len(binary_data))
-                except Exception as e:
-                    logger.error(f"Error reading compiled binary: {e}")
-                    return
-                             
-                problem_id_for_naming = db_problem_id if db_problem_id is not None else problem_id
-                
-                # Use the same OS detection logic for Azure blob name
-                if sys.platform.startswith('win'):
-                    blob_filename = 'custom_checker.exe'
-                else:
-                    blob_filename = 'custom_checker'
-                
-                blob_name = f"test_cases/{problem_id_for_naming}/{blob_filename}"
-                
-                logger.info("Uploading custom checker to blob: %s", blob_name)
-                
-                try:
-                    blob_client = blob_manager.blob_service_client.get_blob_client(
-                        container=container_name, 
-                        blob=blob_name
-                    )
-                    blob_client.upload_blob(binary_data, overwrite=True)
-                    logger.info(f"Successfully uploaded custom checker to {blob_name}")
-                except Exception as e:
-                    logger.error(f"Error uploading custom checker: {e}")
-                    logger.error(f"Container: {container_name}, Blob: {blob_name}")
-                    logger.error(f"Binary size: {len(binary_data)} bytes")
-
-    def migrate_to_azure_blob(self, problem_id, azure_account_url, azure_tenant_id, azure_client_id, azure_username, azure_password, container_name, db_problem_id=None, testset='tests'):
-        """
-        Fetches all test cases from Redis (or Polygon as fallback) and uploads them to Azure Blob Storage using AzureBlobManager.
-        Each test case's input and output are uploaded as separate blobs.
-        Only test cases with both input and output are uploaded.
-        Also handles custom checker compilation and upload if present.
-
-        Args:
-            problem_id (str): The Polygon problem ID.
-            azure_account_url (str): Azure Storage Account URL.
-            azure_tenant_id (str): Azure Tenant ID.
-            azure_client_id (str): Azure Client ID.
-            azure_username (str): Azure username.
-            azure_password (str): Azure password.
-            container_name (str): Azure Blob container name.
-            db_problem_id (str, optional): The database problem ID for naming. Defaults to None.
-            testset (str, optional): The testset name. Defaults to 'tests'.
-        """
-        sys.path.append('.')  # Ensure root dir is in path for import
-        from problems.AzureTestcase import AzureBlobManager
-
-        logger.info("Starting migrate_to_azure_blob for problem %s", problem_id)
-
-        # Try to get test cases from Redis first
-        test_cases = self.get_test_cases_from_redis(problem_id)
-        if test_cases is None:
-            # Fallback to fetching from Polygon if not in Redis
-            logger.warning('Test cases not found in Redis, fetching from Polygon')
-            test_cases = self.get_all_test_cases(problem_id, testset)
-            # Store them in Redis for future use
-            self.store_test_cases_in_redis(problem_id, test_cases, expiry_hours=0.5)
-        else:
-            logger.info('Retrieved test cases from Redis for Azure migration (saved Polygon API call)')
-        
-        logger.info("Retrieved %d test cases for Azure migration", len(test_cases))
-
-        blob_manager = AzureBlobManager(
-            account_url=azure_account_url,
-            tenant_id=azure_tenant_id,
-            client_id=azure_client_id,
-            username=azure_username,
-            password=azure_password
-        )
-
-        problem_id_for_naming = db_problem_id if db_problem_id is not None else problem_id
-        logger.info("Using problem_id_for_naming: %s", problem_id_for_naming)
-        
-        # Delete all test cases before updating the new ones
-        logger.info("Deleting existing test cases from Azure")
-        blob_manager.empty_blob(container_name, problem_id_for_naming)
-
-        uploaded_count = 0
-        for idx, test in enumerate(test_cases, start=1):
-            input_data = test.get('input', '')
-            output_data = test.get('output', '')
-            if input_data and output_data:
-                # Use database problem ID if provided, otherwise fall back to polygon_id
-                blob_manager.upload_test_case(container_name, problem_id_for_naming, idx, input_data, output_data)
-                uploaded_count += 1
-            else:
-                logger.warning(f"Skipping test case #{idx}: missing input or output. input: {repr(input_data[:50] + ('...' if len(input_data) > 50 else ''))}, output: {repr(output_data[:50] + ('...' if len(output_data) > 50 else ''))}")
-        
-        logger.info("Uploaded %d test cases to Azure", uploaded_count)
-        
-        # Handle custom checker if present
-        logger.info("Starting custom checker processing for problem %s", problem_id)
-        self.upload_custom_checker_to_azure(
-            problem_id, 
-            azure_account_url, 
-            azure_tenant_id, 
-            azure_client_id, 
-            azure_username, 
-            azure_password, 
-            container_name, 
-            db_problem_id
-        )
-        logger.info("Completed custom checker processing for problem %s", problem_id)
-        logger.info("Completed migrate_to_azure_blob for problem %s", problem_id)
-
-    def upload_custom_checker_to_gdrive(self, problem_id, drive_manager, db_problem_id=None):
-        """
-        Fetches, compiles, and uploads custom checker to Google Drive.
-        
-        Args:
-            problem_id (str): The Polygon problem ID.
-            drive_manager (GoogleDriveManager): Instance of GoogleDriveManager.
-            db_problem_id (str, optional): The database problem ID for naming. Defaults to None.
-        """
-        logger.info("Processing custom checker for problem %s (Google Drive)", problem_id)
-        
-        checker_info = self.get_custom_checker_info(problem_id)
-        if not checker_info:
-            logger.info("No custom checker found for problem %s", problem_id)
-            return
-        
-        source_code = self.fetch_custom_checker_file(problem_id, checker_info['name'])
-        if not source_code:
-            logger.error("Failed to fetch custom checker source code")
-            return
-        
         problem_id_for_naming = db_problem_id if db_problem_id is not None else problem_id
         checker_dir = settings.CUSTOM_CHECKER_DIR
 
@@ -835,14 +596,26 @@ class PolygonAPI:
             binary_path = self.compile_custom_checker(source_code, work_dir)
             if not binary_path:
                 logger.warning("Failed to compile custom checker, uploading source code instead")
-                drive_manager.upload_file(problem_id_for_naming, 'custom_checker.cpp', source_code, mimetype='text/plain')
+                storage.upload_custom_checker(
+                    problem_id_for_naming,
+                    'custom_checker.cpp',
+                    source_code,
+                    mimetype='text/plain',
+                )
                 return
-            
+
+            logger.info("Custom checker compiled successfully at: %s", binary_path)
             with open(binary_path, 'rb') as f:
                 binary_data = f.read()
-            
+            logger.info("Binary file read successfully, size: %d bytes", len(binary_data))
+
             blob_filename = 'custom_checker.exe' if sys.platform.startswith('win') else 'custom_checker'
-            drive_manager.upload_file(problem_id_for_naming, blob_filename, binary_data, mimetype='application/octet-stream')
+            storage.upload_custom_checker(
+                problem_id_for_naming,
+                blob_filename,
+                binary_data,
+                mimetype='application/octet-stream',
+            )
 
         if checker_dir:
             if not os.path.exists(checker_dir):
@@ -850,31 +623,14 @@ class PolygonAPI:
             _compile_and_upload(checker_dir)
         else:
             with tempfile.TemporaryDirectory() as temp_dir:
+                logger.info("Created temporary directory for compilation: %s", temp_dir)
                 _compile_and_upload(temp_dir)
 
-    def migrate_to_google_drive(self, problem_id, credentials_file, root_folder_id, db_problem_id=None, testset='tests', drive_manager=None):
+    def _migrate_with_storage(self, problem_id, storage, db_problem_id=None, testset='tests', upload_checker=True):
         """
-        Fetches all test cases from Redis (or Polygon as fallback) and uploads them to Google Drive using GoogleDriveManager.
-        Each test case's input and output are uploaded as separate files:
-          - input: test_cases/{problem_id}/{test_number:02d}
-          - output: test_cases/{problem_id}/{test_number:02d}.a
-        Also handles custom checker compilation and upload if present.
-
-        Args:
-            problem_id (str): The Polygon problem ID.
-            credentials_file (str): Path to service account credentials JSON.
-            root_folder_id (str): Root Google Drive folder ID.
-            db_problem_id (str, optional): The database problem ID for naming. Defaults to None.
-            testset (str, optional): The testset name. Defaults to 'tests'.
-            drive_manager (GoogleDriveManager, optional): Pre-instantiated manager (useful in tests).
-
-        Returns:
-            int: Number of uploaded test cases.
+        Core cloud storage migration workflow operating against any StorageProvider.
         """
-        sys.path.append('.')
-        from problems.GoogleDriveStorage import GoogleDriveManager
-
-        logger.info("Starting migrate_to_google_drive for problem %s", problem_id)
+        logger.info("Starting %s migration for problem %s", storage.display_name, problem_id)
 
         # Try to get test cases from Redis first
         test_cases = self.get_test_cases_from_redis(problem_id)
@@ -884,73 +640,129 @@ class PolygonAPI:
             if test_cases is not None:
                 self.store_test_cases_in_redis(problem_id, test_cases, expiry_hours=0.5)
         else:
-            logger.info('Retrieved test cases from Redis for Google Drive migration (saved Polygon API call)')
+            logger.info('Retrieved test cases from Redis for %s migration (saved Polygon API call)', storage.display_name)
 
         if test_cases is None:
             raise ValueError(f"Failed to fetch test cases for problem {problem_id} from Polygon.")
 
-        logger.info("Retrieved %d test cases for Google Drive migration", len(test_cases))
-
-        if drive_manager is None:
-            drive_manager = GoogleDriveManager(
-                credentials_file=credentials_file,
-                root_folder_id=root_folder_id
-            )
+        logger.info("Retrieved %d test cases for %s migration", len(test_cases), storage.display_name)
 
         problem_id_for_naming = db_problem_id if db_problem_id is not None else problem_id
         logger.info("Using problem_id_for_naming: %s", problem_id_for_naming)
 
         # Delete existing test cases before uploading new ones
-        logger.info("Deleting existing test cases from Google Drive")
-        drive_manager.empty_problem_files(problem_id_for_naming)
+        logger.info("Deleting existing test cases from %s", storage.display_name)
+        storage.delete_problem_files(problem_id_for_naming)
 
         uploaded_count = 0
         for idx, test in enumerate(test_cases, start=1):
             input_data = test.get('input')
             output_data = test.get('output')
             if input_data is not None and output_data is not None:
-                drive_manager.upload_test_case(problem_id_for_naming, idx, input_data, output_data)
+                storage.upload_test_case(problem_id_for_naming, idx, input_data, output_data)
                 uploaded_count += 1
             else:
                 logger.warning(f"Skipping test case #{idx}: missing input or output.")
 
-        logger.info("Uploaded %d test cases to Google Drive", uploaded_count)
+        logger.info("Uploaded %d test cases to %s", uploaded_count, storage.display_name)
 
         # Handle custom checker if present
-        logger.info("Starting custom checker processing for problem %s", problem_id)
-        self.upload_custom_checker_to_gdrive(problem_id, drive_manager, db_problem_id)
-        logger.info("Completed custom checker processing for problem %s", problem_id)
-        logger.info("Completed migrate_to_google_drive for problem %s", problem_id)
+        if upload_checker:
+            logger.info("Starting custom checker processing for problem %s", problem_id)
+            self.upload_custom_checker(problem_id, storage, db_problem_id)
+            logger.info("Completed custom checker processing for problem %s", problem_id)
+
+        logger.info("Completed %s migration for problem %s", storage.display_name, problem_id)
         return uploaded_count
 
-    def migrate_to_cloud_storage(self, problem_id, db_problem_id=None, testset='tests', drive_manager=None, blob_manager=None):
+    def upload_custom_checker_to_azure(self, problem_id, azure_account_url, azure_tenant_id, azure_client_id, azure_username, azure_password, container_name, db_problem_id=None):
         """
-        Migrates test cases to the configured cloud storage provider (Google Drive or Azure).
+        Fetches, compiles, and uploads custom checker to Azure Blob Storage.
         """
-        provider = getattr(settings, 'STORAGE_PROVIDER', 'gdrive').lower()
-        if provider == 'gdrive':
-            return self.migrate_to_google_drive(
-                problem_id=problem_id,
-                credentials_file=settings.GOOGLE_DRIVE_CREDENTIALS_FILE,
-                root_folder_id=settings.GOOGLE_DRIVE_FOLDER_ID,
-                db_problem_id=db_problem_id,
-                testset=testset,
-                drive_manager=drive_manager
-            )
-        elif provider == 'azure':
-            return self.migrate_to_azure_blob(
-                problem_id=problem_id,
-                azure_account_url=settings.AZURE_STORAGE_ACCOUNT_URL,
-                azure_tenant_id=settings.AZURE_TENANT_ID,
-                azure_client_id=settings.AZURE_CLIENT_ID,
-                azure_username=settings.AZURE_USERNAME,
-                azure_password=settings.AZURE_PASSWORD,
-                container_name=settings.AZURE_CONTAINER_NAME,
-                db_problem_id=db_problem_id,
-                testset=testset
-            )
-        else:
-            raise ValueError(f"Unsupported STORAGE_PROVIDER: '{provider}'. Supported providers: 'gdrive', 'azure'.")
+        from .storage import AzureStorageAdapter
+
+        storage = AzureStorageAdapter(
+            account_url=azure_account_url,
+            tenant_id=azure_tenant_id,
+            client_id=azure_client_id,
+            username=azure_username,
+            password=azure_password,
+            container_name=container_name,
+        )
+        return self.upload_custom_checker(problem_id, storage, db_problem_id)
+
+    def migrate_to_azure_blob(self, problem_id, azure_account_url, azure_tenant_id, azure_client_id, azure_username, azure_password, container_name, db_problem_id=None, testset='tests'):
+        """
+        Fetches all test cases from Redis (or Polygon as fallback) and uploads them to Azure Blob Storage.
+        """
+        from .storage import AzureStorageAdapter
+
+        storage = AzureStorageAdapter(
+            account_url=azure_account_url,
+            tenant_id=azure_tenant_id,
+            client_id=azure_client_id,
+            username=azure_username,
+            password=azure_password,
+            container_name=container_name,
+        )
+        return self._migrate_with_storage(
+            problem_id=problem_id,
+            storage=storage,
+            db_problem_id=db_problem_id,
+            testset=testset,
+        )
+
+    def upload_custom_checker_to_gdrive(self, problem_id, drive_manager, db_problem_id=None):
+        """
+        Fetches, compiles, and uploads custom checker to Google Drive.
+        """
+        from .storage import GoogleDriveStorageAdapter
+
+        storage = GoogleDriveStorageAdapter(manager=drive_manager)
+        return self.upload_custom_checker(problem_id, storage, db_problem_id)
+
+    def migrate_to_google_drive(self, problem_id, credentials_file, root_folder_id, db_problem_id=None, testset='tests', drive_manager=None):
+        """
+        Fetches all test cases from Redis (or Polygon as fallback) and uploads them to Google Drive.
+        """
+        from .storage import GoogleDriveStorageAdapter
+
+        storage = GoogleDriveStorageAdapter(
+            credentials_file=credentials_file,
+            root_folder_id=root_folder_id,
+            manager=drive_manager,
+        )
+        uploaded_count = self._migrate_with_storage(
+            problem_id=problem_id,
+            storage=storage,
+            db_problem_id=db_problem_id,
+            testset=testset,
+            upload_checker=False,
+        )
+        self.upload_custom_checker_to_gdrive(problem_id, storage._get_manager(), db_problem_id)
+        return uploaded_count
+
+    def migrate_to_cloud_storage(self, problem_id, db_problem_id=None, testset='tests', storage=None, drive_manager=None, blob_manager=None):
+        """
+        Migrates test cases and custom checker to the configured cloud storage provider
+        using the common StorageProvider interface.
+        """
+        from .storage import AzureStorageAdapter, GoogleDriveStorageAdapter, get_storage_provider
+
+        if storage is None:
+            if drive_manager is not None:
+                storage = GoogleDriveStorageAdapter(manager=drive_manager)
+            elif blob_manager is not None:
+                storage = AzureStorageAdapter(manager=blob_manager)
+            else:
+                storage = get_storage_provider()
+
+        return self._migrate_with_storage(
+            problem_id=problem_id,
+            storage=storage,
+            db_problem_id=db_problem_id,
+            testset=testset,
+        )
 
 
     def delete_problem_test_case_cache(self, db_problem_id):
