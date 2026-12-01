@@ -1,4 +1,3 @@
-
 # Issues Analysis
 
 ## Summary
@@ -26,29 +25,59 @@ While testing the application, I was able to fetch the Polygon problem successfu
 * It becomes difficult for the user to read and understand the output.
 * It affects the overall user experience.
 
+**Evidence**:
+
+screenshots\image.png
+
 **Suggested Fix**:
 I would improve the HTML rendering so that the output appears in a proper and readable format.
 
+### [P2] Misleading Error Message During Problem Fetch
 
-### [P2] No Confirmation Before Updating an Existing Problem
+**Severity:** Medium
 
-**Severity**: Medium
+**Location:** `problems/views.py`,
+`problems/templates/problems/index.html`
 
-**Location**: `problems/views.py`, `problems/templates/problems/index.html`
+**Testing Evidence:**
 
-**Description**:
-While re-migrating the same Polygon problem, I noticed that the existing data gets updated directly without asking for confirmation.
+- Polygon Problem ID: 999999999
+- Action: Clicked on Fetch Problem
+- HTTP Status: 400 Bad Request
 
-**Impact**:
+**Actual Error Message:**
 
-* Users may accidentally overwrite existing problem data.
-* There is no confirmation before updating the problem.
+Migration failed and all changes have been rolled back.
+Reason: HTTP Request Error: 400 Client Error: Bad Request
+for url: https://polygon.codeforces.com/api/problem.info
 
-**Suggested Fix**:
-If the same Polygon ID already exists in the database, I would display the existing problem details and ask the user for confirmation before updating it.
+**Description:**
+I entered Polygon Problem ID 999999999 and clicked on Fetch Problem. The application returned a migration failure and rollback message, even though I had only requested to fetch the problem.
+
+**Impact:**
+
+- The message refers to a migration operation that
+  the user did not request.
+- The error does not provide clear recovery instructions.
 
 
----
+**Severity Rationale:**
+
+The error message is misleading and makes it difficult for the user to understand the actual problem. However, no data loss was observed during testing, so Medium severity is reasonable.
+
+**Priority Rationale:**
+
+P1 affects the readability of successfully fetched problems, whereas P2 affects error communication when a fetch request fails. This difference in scope supports ranking P2 after P1.
+
+**Suggested Fix:**
+Use separate error messages for problem fetching and
+database migration failures.
+
+**Verification:** Tested manually.
+
+**Screenshot:**
+
+`(screenshots\image copy.png)`
 
 ### [P3] No Progress Bar During Test Case Migration
 
@@ -69,6 +98,25 @@ While migrating test cases to Google Drive, I noticed that the application only 
 I would add a progress bar showing the total number of test cases and how many have been successfully uploaded.
 
 
+**Severity Rationale**:
+
+The missing progress information makes it difficult for users to monitor the upload. However, the migration functionality still works, so Medium severity is reasonable.
+
+**Priority Rationale**:
+
+Unlike P1 and P2, this issue mainly affects progress visibility during migration rather than problem readability or error communication.
+
+**Testing Evidence**:
+
+- Polygon Problem ID: 208585
+- Action: Migrate Test Cases to Google Drive
+- Expected Result: Upload progress with completed and total test-case counts.
+- Actual Result: Only a loading icon is displayed during migration.
+
+**ScreenShot**
+
+`(screenshots\image copy 2.png)`
+
 ---
 
 ## Code Issues
@@ -80,17 +128,35 @@ I would add a progress bar showing the total number of test cases and how many h
 **Location**: `problems/views.py:88-583`
 
 **Description**:
-The `index()` function contains multiple operations in a single function. If any operation fails, it becomes difficult to identify where the problem occurred and debug it.
+
+The index() function directly accesses Azure credentials at lines 200–205 and calls migrate_to_azure_blob() at lines 223–232.
+
+If we want to replace Azure with Google Drive, we need to modify the main function. This makes the code difficult to maintain and more error-prone.
+
+The same function also performs Polygon API and Redis operations after cloud migration at lines 248–273.
 
 **Impact**:
 
-* Adding new features will increase the complexity of the function.
-* Understanding and maintaining the code becomes difficult.
-* It also creates difficulties when multiple developers are working on the same code
+* Difficult to modify individual operations.
+* Changes in one operation may affect other operations.
+* Independent testing becomes difficult.
+
+**Severity Rationale:**
+
+I consider this a high-severity issue because even after a successful cloud upload, subsequent operations may fail. Rolling back the database transaction does not automatically roll back the uploaded cloud files.
+
+**Priority Rationale:**
+
+I have given this first priority because improving the overall application structure will help us maintain the code in the future and resolve bugs quickly.
 
 **Suggested Fix**:
-I would divide the function into smaller functions according to their respective operations and call them from the index() function. This will make the code easier to understand, debug and maintain.
 
+I would divide the existing function into separate functions according to their responsibilities:
+
+- fetch_problem()
+- migrate_problem_to_db()
+- migrate_test_cases_to_db()
+- migrate_to_cloud_storage()
 
 ---
 
@@ -101,20 +167,35 @@ I would divide the function into smaller functions according to their respective
 **Location**: `problems/polygon_api.py`
 
 **Description**:
-The `PolygonAPI` class is not only handling API requests but also handling Redis caching, cloud storage and checker compilation
+The `PolygonAPI` class is not only handling API requests but also handling Redis caching, cloud storage and checker compilation.
+
+Code Evidence:
+
+- _make_request() : Line 70
+- compile_custom_checker() :  Line 491
+- migrate_to_azure_blob() : Line 734
+- store_test_cases_in_redis() : Line 841
+- get_test_cases_from_redis() : Line 888
 
 **Impact**:
 
-* It becomes difficult to maintain and debug individual operations.
-* Adding a new storage provider like Google Drive or AWS S3 requires changes to the existing class.
-* The class becomes more complex as new features are added.
+* Debugging becomes difficult because API requests, Redis operations, compilation and storage are handled in the same class.
+* During testing, we need to mock multiple dependencies, which makes testing more complex.
+* Adding more functions to the same class increases complexity and creates maintainability issues.
+* This structure violates the Single Responsibility Principle.
 
 **Suggested Fix**:
-I would create separate classes for each operation, such as API requests, caching and storage. For storage providers, I would use a common interface with separate subclasses.
 
+I would divide the responsibilities into separate classes:
 
+- PolygonAPI -> API requests.
+- CacheManager -> Redis caching.
+- CheckerCompiler -> Checker compilation.
+- StorageProvider -> Cloud storage.
 
----
+**Severity Rationale:**
+
+I consider this a high-severity issue because adding more functionality to the same class will increase its complexity. Separating these responsibilities now will make it easier to maintain, test and troubleshoot the application across development, UAT and production environments.
 
 ### [C3] Missing Validation at Model Level
 
@@ -123,18 +204,30 @@ I would create separate classes for each operation, such as API requests, cachin
 **Location**: `problems/models.py`
 
 **Description**:
-If the database models do not enforce their own validation rules, incorrect or inconsistent data may get stored in the database. Validation in the view function alone is not sufficient because records can also be created from other parts of the application
+
+The `Meta` class in the `ProblemTestCase` model defines the sorting order but does not prevent duplicate order values for the same problem. This can lead to redundant and inconsistent data in the database.
+
+**Code Evidence:**
+
+```
+class Meta:    ordering = ['problem', 'order']
+```
 
 **Impact**:
 
-* Incorrect data may get stored in the database.
-* Developers may need to repeat the same validation in multiple functions.
-* Maintaining data consistency becomes difficult.
+* Test cases with duplicate order values may be stored in the database.
+* The test-case sequence may become ambiguous.
+* Identifying and modifying a specific test case becomes difficul
 
 **Suggested Fix**:
-I would add model-level validation and database constraints according to the requirements of each field.
+Add a `UniqueConstraint` on the combination of `problem` and `order` fields to prevent duplicate order values for the same problem at the database level.
 
+**Severity Rationale:**
+Duplicate order values can affect database consistency and make test-case identification and modification difficult. This is a data integrity risk, not just a code readability issue.
 
+**Priority Rationale:**
+
+I have given this third priority because I consider improving the application structure and separating responsibilities, as discussed in C1 and C2, more important.
 
 ---
 
@@ -150,7 +243,6 @@ views.py:530–563 processes all 15 regular test cases during the separate test-
 
 If every test has non-empty input and output, all 15 are saved with is_sample=False. Otherwise, empty cases are skipped.
 
-
 ---
 
 ### Q2
@@ -163,7 +255,6 @@ Even if the application fetches the latest 12 test cases, it updates the first 1
 
 Therefore, the database can still contain 20 records.
 
-
 ---
 
 ### Q3
@@ -175,7 +266,6 @@ Both problems generate the same slug, two-sum, using slugify(title).
 The slug field has a unique constraint in the database.
 
 Even though their Polygon IDs are different, the second migration fails due to the duplicate slug.
-
 
 ---
 
