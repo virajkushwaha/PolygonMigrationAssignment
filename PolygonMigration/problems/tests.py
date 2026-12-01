@@ -11,6 +11,12 @@ from .GoogleDriveStorage import (
     SCOPES,
 )
 from .polygon_api import PolygonAPI
+from .storage import (
+    StorageProvider,
+    GoogleDriveStorageAdapter,
+    AzureStorageAdapter,
+    get_storage_provider,
+)
 
 User = get_user_model()
 
@@ -893,37 +899,35 @@ class GoogleDriveStorageTests(TestCase):
 
     @override_settings(STORAGE_PROVIDER='gdrive', GOOGLE_DRIVE_CREDENTIALS_FILE='dummy.json', GOOGLE_DRIVE_FOLDER_ID='root-id')
     def test_polygon_api_migrate_to_cloud_storage_gdrive(self):
-        """migrate_to_cloud_storage dispatches to migrate_to_google_drive when provider is gdrive."""
+        """migrate_to_cloud_storage selects GoogleDriveStorageAdapter via factory when provider is gdrive."""
         api = PolygonAPI()
-        with patch.object(api, 'migrate_to_google_drive', return_value=5) as mock_gdrive:
+        with patch.object(api, '_migrate_with_storage', return_value=5) as mock_migrate:
             count = api.migrate_to_cloud_storage('poly-202', db_problem_id=20)
             self.assertEqual(count, 5)
-            mock_gdrive.assert_called_once_with(
-                problem_id='poly-202',
-                credentials_file='dummy.json',
-                root_folder_id='root-id',
-                db_problem_id=20,
-                testset='tests',
-                drive_manager=None
-            )
+            mock_migrate.assert_called_once()
+            call_kwargs = mock_migrate.call_args.kwargs
+            self.assertEqual(call_kwargs['problem_id'], 'poly-202')
+            self.assertEqual(call_kwargs['db_problem_id'], 20)
+            self.assertEqual(call_kwargs['testset'], 'tests')
+            self.assertIsInstance(call_kwargs['storage'], GoogleDriveStorageAdapter)
+            self.assertEqual(call_kwargs['storage'].credentials_file, 'dummy.json')
+            self.assertEqual(call_kwargs['storage'].root_folder_id, 'root-id')
 
     @override_settings(STORAGE_PROVIDER='azure', AZURE_STORAGE_ACCOUNT_URL='http://example.com', AZURE_TENANT_ID='t', AZURE_CLIENT_ID='c', AZURE_USERNAME='u', AZURE_PASSWORD='p', AZURE_CONTAINER_NAME='cnt')
     def test_polygon_api_migrate_to_cloud_storage_azure(self):
-        """migrate_to_cloud_storage dispatches to migrate_to_azure_blob when provider is azure."""
+        """migrate_to_cloud_storage selects AzureStorageAdapter via factory when provider is azure."""
         api = PolygonAPI()
-        with patch.object(api, 'migrate_to_azure_blob', return_value=None) as mock_azure:
-            api.migrate_to_cloud_storage('poly-303', db_problem_id=30)
-            mock_azure.assert_called_once_with(
-                problem_id='poly-303',
-                azure_account_url='http://example.com',
-                azure_tenant_id='t',
-                azure_client_id='c',
-                azure_username='u',
-                azure_password='p',
-                container_name='cnt',
-                db_problem_id=30,
-                testset='tests'
-            )
+        with patch.object(api, '_migrate_with_storage', return_value=3) as mock_migrate:
+            count = api.migrate_to_cloud_storage('poly-303', db_problem_id=30)
+            self.assertEqual(count, 3)
+            mock_migrate.assert_called_once()
+            call_kwargs = mock_migrate.call_args.kwargs
+            self.assertEqual(call_kwargs['problem_id'], 'poly-303')
+            self.assertEqual(call_kwargs['db_problem_id'], 30)
+            self.assertEqual(call_kwargs['testset'], 'tests')
+            self.assertIsInstance(call_kwargs['storage'], AzureStorageAdapter)
+            self.assertEqual(call_kwargs['storage'].account_url, 'http://example.com')
+            self.assertEqual(call_kwargs['storage'].container_name, 'cnt')
 
     @override_settings(STORAGE_PROVIDER='unknown_provider')
     def test_polygon_api_migrate_to_cloud_storage_unsupported_provider(self):
@@ -935,7 +939,7 @@ class GoogleDriveStorageTests(TestCase):
 
     @override_settings(STORAGE_PROVIDER='gdrive', GOOGLE_DRIVE_CREDENTIALS_FILE='dummy.json', GOOGLE_DRIVE_FOLDER_ID='root-id')
     def test_views_migrate_to_google_drive_success(self):
-        """View successfully executes Google Drive migration when problem exists in DB."""
+        """View executes migration via StorageProvider interface when provider is gdrive."""
         problem = Problem.objects.create(
             polygon_id='77777',
             title='GDrive Success Problem',
@@ -951,7 +955,7 @@ class GoogleDriveStorageTests(TestCase):
             mock_api.get_test_cases_from_redis.return_value = [{'index': 1, 'input': '1', 'output': '1'}]
             mock_api.get_test_cases.return_value = [{'index': 1}]
             mock_api._make_request.return_value = 'ncmp'
-            mock_api.migrate_to_google_drive.return_value = 1
+            mock_api.migrate_to_cloud_storage.return_value = 1
 
             response = self.client.post('/', {
                 'problem_id': '77777',
@@ -959,12 +963,11 @@ class GoogleDriveStorageTests(TestCase):
             })
 
             self.assertEqual(response.status_code, 200)
-            mock_api.migrate_to_google_drive.assert_called_once_with(
-                '77777',
-                'dummy.json',
-                'root-id',
-                problem.id
-            )
+            mock_api.migrate_to_cloud_storage.assert_called_once()
+            call_args, call_kwargs = mock_api.migrate_to_cloud_storage.call_args
+            self.assertEqual(call_args[0], '77777')
+            self.assertEqual(call_kwargs['db_problem_id'], problem.id)
+            self.assertIsInstance(call_kwargs['storage'], GoogleDriveStorageAdapter)
             self.assertIn('Test cases migrated to Google Drive successfully.', response.context.get('success', ''))
 
     @override_settings(STORAGE_PROVIDER='gdrive')
@@ -979,7 +982,7 @@ class GoogleDriveStorageTests(TestCase):
 
     @override_settings(STORAGE_PROVIDER='gdrive', GOOGLE_DRIVE_CREDENTIALS_FILE='dummy.json', GOOGLE_DRIVE_FOLDER_ID='root-id')
     def test_views_migrate_to_google_drive_failure_displays_error(self):
-        """When Google Drive migration fails, the error is displayed to the user without masking."""
+        """When cloud storage migration fails, the error is displayed to the user without masking."""
         Problem.objects.create(
             polygon_id='99991',
             title='GDrive Failure Problem',
@@ -990,7 +993,7 @@ class GoogleDriveStorageTests(TestCase):
         with patch('problems.views.PolygonAPI') as mock_api_class:
             mock_api = mock_api_class.return_value
             mock_api.get_custom_checker_info.return_value = None
-            mock_api.migrate_to_google_drive.side_effect = GoogleDriveStorageError("Permission denied on Google Drive folder")
+            mock_api.migrate_to_cloud_storage.side_effect = GoogleDriveStorageError("Permission denied on Google Drive folder")
 
             response = self.client.post('/', {
                 'problem_id': '99991',
@@ -1034,5 +1037,206 @@ class GoogleDriveStorageTests(TestCase):
             self.assertNotContains(response, 'Migrate Test Cases to Google Drive')
 
 
+class StorageInterfaceTests(TestCase):
+    """Tests for the abstract StorageProvider interface, adapters, factory, and common operations."""
 
+    def setUp(self):
+        self.client = Client()
+        self.staff_user = User.objects.create_superuser(
+            email='storage_tester@polygon.com',
+            password='testpassword123',
+            first_name='Storage',
+            last_name='Tester',
+            username='storage_tester',
+            contact_number='1234567890',
+            college='Test College',
+            graduation_year=2024,
+            gender='OTHER',
+        )
+        self.client.force_login(self.staff_user)
 
+    def test_storage_provider_is_abstract(self):
+        """StorageProvider ABC cannot be instantiated directly or with missing abstract methods."""
+        with self.assertRaises(TypeError):
+            StorageProvider()
+
+        class IncompleteStorage(StorageProvider):
+            @property
+            def provider_name(self):
+                return 'incomplete'
+
+            @property
+            def display_name(self):
+                return 'Incomplete'
+
+            def upload_test_case(self, problem_id, test_number, input_data, output_data):
+                pass
+
+        with self.assertRaises(TypeError):
+            IncompleteStorage()
+
+    @override_settings(STORAGE_PROVIDER='gdrive', GOOGLE_DRIVE_CREDENTIALS_FILE='creds.json', GOOGLE_DRIVE_FOLDER_ID='folder-1')
+    def test_factory_selects_gdrive_provider(self):
+        """Factory selects GoogleDriveStorageAdapter when STORAGE_PROVIDER is 'gdrive'."""
+        provider = get_storage_provider()
+        self.assertIsInstance(provider, StorageProvider)
+        self.assertIsInstance(provider, GoogleDriveStorageAdapter)
+        self.assertEqual(provider.provider_name, 'gdrive')
+        self.assertEqual(provider.display_name, 'Google Drive')
+
+    @override_settings(STORAGE_PROVIDER='AZURE', AZURE_STORAGE_ACCOUNT_URL='https://example.blob.core.windows.net', AZURE_CONTAINER_NAME='testcases')
+    def test_factory_selects_azure_provider_case_insensitive(self):
+        """Factory selects AzureStorageAdapter case-insensitively when STORAGE_PROVIDER is 'azure'."""
+        provider = get_storage_provider()
+        self.assertIsInstance(provider, StorageProvider)
+        self.assertIsInstance(provider, AzureStorageAdapter)
+        self.assertEqual(provider.provider_name, 'azure')
+        self.assertEqual(provider.display_name, 'Azure')
+        self.assertTrue(provider.is_authorized())
+
+    @override_settings(STORAGE_PROVIDER='s3')
+    def test_factory_unsupported_provider_raises_value_error(self):
+        """Factory raises ValueError for unsupported providers."""
+        with self.assertRaises(ValueError) as ctx:
+            get_storage_provider()
+        self.assertIn("Unsupported STORAGE_PROVIDER", str(ctx.exception))
+
+    def test_gdrive_adapter_common_operations(self):
+        """GoogleDriveStorageAdapter delegates upload, cleanup, checker upload, and auth checks."""
+        mock_manager = MagicMock()
+        adapter = GoogleDriveStorageAdapter(manager=mock_manager)
+
+        adapter.delete_problem_files(42)
+        mock_manager.empty_problem_files.assert_called_once_with(42)
+
+        adapter.upload_test_case(42, 1, '1 2\n', '3\n')
+        mock_manager.upload_test_case.assert_called_once_with(42, 1, '1 2\n', '3\n')
+
+        adapter.upload_custom_checker(42, 'custom_checker.cpp', '// code', mimetype='text/plain')
+        mock_manager.upload_file.assert_called_once_with(
+            42,
+            'custom_checker.cpp',
+            '// code',
+            mimetype='text/plain',
+        )
+
+        with patch('problems.GoogleDriveStorage.is_authorized', return_value=True) as mock_auth:
+            self.assertTrue(adapter.is_authorized())
+            mock_auth.assert_called_once_with(token_file=None)
+
+    def test_azure_adapter_common_operations(self):
+        """AzureStorageAdapter delegates upload, cleanup, and custom checker upload to AzureBlobManager."""
+        mock_manager = MagicMock()
+        mock_blob_client = MagicMock()
+        mock_manager.blob_service_client.get_blob_client.return_value = mock_blob_client
+
+        adapter = AzureStorageAdapter(container_name='testcases', manager=mock_manager)
+
+        adapter.delete_problem_files(99)
+        mock_manager.empty_blob.assert_called_once_with('testcases', 99)
+
+        adapter.upload_test_case(99, 2, '10\n', '20\n')
+        mock_manager.upload_test_case.assert_called_once_with('testcases', 99, 2, '10\n', '20\n')
+
+        adapter.upload_custom_checker(99, 'custom_checker.cpp', 'int main() {}', mimetype='text/plain')
+        mock_manager.blob_service_client.get_blob_client.assert_called_once_with(
+            container='testcases',
+            blob='test_cases/99/custom_checker.cpp',
+        )
+        mock_blob_client.upload_blob.assert_called_once_with(b'int main() {}', overwrite=True)
+
+    def test_migrate_to_cloud_storage_uses_injected_storage_interface(self):
+        """PolygonAPI.migrate_to_cloud_storage operates purely on any StorageProvider implementation."""
+        events = []
+
+        class RecordingStorage(StorageProvider):
+            @property
+            def provider_name(self):
+                return 'recording'
+
+            @property
+            def display_name(self):
+                return 'Recording Storage'
+
+            def delete_problem_files(self, problem_id):
+                events.append(('delete', problem_id))
+
+            def upload_test_case(self, problem_id, test_number, input_data, output_data):
+                events.append(('upload_tc', problem_id, test_number, input_data, output_data))
+
+            def upload_custom_checker(self, problem_id, file_name, file_content, mimetype='text/plain'):
+                events.append(('upload_checker', problem_id, file_name, file_content, mimetype))
+
+        api = PolygonAPI()
+        storage = RecordingStorage()
+        mock_cases = [
+            {'index': 1, 'input': 'a\n', 'output': 'b\n'},
+            {'index': 2, 'input': '', 'output': ''},
+        ]
+
+        with patch.object(api, 'get_test_cases_from_redis', return_value=mock_cases), \
+             patch.object(api, 'get_custom_checker_info', return_value={'name': 'check.cpp', 'type': 'custom'}), \
+             patch.object(api, 'fetch_custom_checker_file', return_value='// checker source'), \
+             patch.object(api, 'compile_custom_checker', return_value=None):
+            uploaded = api.migrate_to_cloud_storage('poly-500', db_problem_id=55, storage=storage)
+
+        self.assertEqual(uploaded, 2)
+        self.assertEqual(events, [
+            ('delete', 55),
+            ('upload_tc', 55, 1, 'a\n', 'b\n'),
+            ('upload_tc', 55, 2, '', ''),
+            ('upload_checker', 55, 'custom_checker.cpp', '// checker source', 'text/plain'),
+        ])
+
+    @override_settings(
+        STORAGE_PROVIDER='azure',
+        AZURE_STORAGE_ACCOUNT_URL='https://example.blob.core.windows.net',
+        AZURE_TENANT_ID='t',
+        AZURE_CLIENT_ID='c',
+        AZURE_USERNAME='u',
+        AZURE_PASSWORD='p',
+        AZURE_CONTAINER_NAME='testcases',
+    )
+    def test_views_migrate_to_azure_via_storage_interface(self):
+        """View dispatches Azure migration through StorageProvider without provider if/else."""
+        problem = Problem.objects.create(
+            polygon_id='55555',
+            title='Azure Interface Problem',
+            slug='azure-interface-problem',
+            difficulty='medium',
+        )
+
+        with patch('problems.views.PolygonAPI') as mock_api_class:
+            mock_api = mock_api_class.return_value
+            mock_api.get_custom_checker_info.return_value = None
+            mock_api.get_problem_info.return_value = {'name': 'Azure Interface Problem'}
+            mock_api.download_and_extract_package.return_value = (
+                '<html><div class="title">Azure Interface Problem</div>'
+                '<div class="legend">Legend</div>'
+                '<div class="input-specification">Input</div>'
+                '<div class="output-specification">Output</div></html>'
+            )
+            mock_api.get_test_cases_from_redis.return_value = [{'index': 1, 'input': '1', 'output': '1'}]
+            mock_api.get_test_cases.return_value = [{'index': 1}]
+            mock_api._make_request.return_value = 'ncmp'
+            mock_api.migrate_to_cloud_storage.return_value = 1
+
+            response = self.client.post('/', {
+                'problem_id': '55555',
+                'migrate_to_azure': '1',
+            })
+
+            self.assertEqual(response.status_code, 200)
+            mock_api.migrate_to_cloud_storage.assert_called_once()
+            call_args, call_kwargs = mock_api.migrate_to_cloud_storage.call_args
+            self.assertEqual(call_args[0], '55555')
+            self.assertEqual(call_kwargs['db_problem_id'], problem.id)
+            self.assertIsInstance(call_kwargs['storage'], AzureStorageAdapter)
+            self.assertIn('Test cases migrated to Azure successfully.', response.context.get('success', ''))
+
+    @override_settings(STORAGE_PROVIDER='invalid_provider')
+    def test_views_unsupported_storage_provider_handles_error(self):
+        """Unsupported STORAGE_PROVIDER shows clear error on GET without crashing."""
+        response = self.client.get('/')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Unsupported STORAGE_PROVIDER', response.context.get('error', ''))

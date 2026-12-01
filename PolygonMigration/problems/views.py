@@ -4,11 +4,10 @@ from .polygon_api import PolygonAPI
 from .models import Problem, SampleTestCase, ProblemTestCase, ProblemTag
 from .GoogleDriveStorage import (
     create_oauth_flow,
-    get_authorization_url,
     exchange_code_for_credentials,
-    is_authorized,
     GoogleDriveStorageError,
 )
+from .storage import get_storage_provider
 from django.utils.text import slugify
 from django.db.models import Q
 from bs4 import BeautifulSoup
@@ -287,10 +286,17 @@ def index(request):
         context['selected_tags'] = []
     context['selected_tags_json'] = json.dumps(context['selected_tags'])
     
-    storage_provider = getattr(settings, 'STORAGE_PROVIDER', 'gdrive').lower()
-    context['storage_provider'] = storage_provider
-    if storage_provider == 'gdrive':
-        context['is_gdrive_authorized'] = is_authorized()
+    storage = None
+    storage_config_error = None
+    try:
+        storage = get_storage_provider()
+        context['storage_provider'] = storage.provider_name
+        context['is_gdrive_authorized'] = storage.is_authorized()
+    except ValueError as e:
+        storage_config_error = e
+        context['storage_provider'] = (getattr(settings, 'STORAGE_PROVIDER', 'gdrive') or '').lower()
+        context['is_gdrive_authorized'] = False
+        context['error'] = str(e)
 
     if request.method == 'POST':
         polygon_id = request.POST.get('problem_id')
@@ -355,13 +361,14 @@ def index(request):
                     context['main_solution'] = main_solution
             
             try:
-                # Handle Cloud Storage migration (Google Drive or Azure Blob Storage)
-                azure_blob_uploaded = False
-                azure_blob_problem_id = None
-                storage_provider = getattr(settings, 'STORAGE_PROVIDER', 'gdrive').lower()
-                provider_display_name = 'Google Drive' if storage_provider == 'gdrive' else 'Azure'
+                # Handle Cloud Storage migration via the common storage interface
+                cloud_storage_uploaded = False
+                cloud_storage_problem_id = None
+                provider_display_name = storage.display_name if storage else (context['storage_provider'] or 'Cloud Storage')
 
                 if migrate_to_azure:
+                    if storage is None:
+                        raise storage_config_error
                     logger.info('%s migration triggered for polygon_id=%s', provider_display_name, polygon_id)
                     problem_obj = Problem.objects.filter(polygon_id=polygon_id).first()
                     if not problem_obj:
@@ -372,7 +379,7 @@ def index(request):
                     # Problem exists in database, proceed with migration
                     logger.info('Problem found in DB, proceeding with %s migration', provider_display_name)
                     problem_id = problem_obj.id if problem_obj else None
-                    logger.info('%s migration params: problem_id=%s, provider=%s', provider_display_name, problem_id, storage_provider)
+                    logger.info('%s migration params: problem_id=%s, provider=%s', provider_display_name, problem_id, storage.provider_name)
                     
                     # Remove Redis cache for this problem id before migration
                     if problem_obj:
@@ -385,31 +392,15 @@ def index(request):
                         context['info'] = f"Custom checker '{custom_checker_info['name']}' detected. Will be compiled and uploaded to {provider_display_name}."
                     
                     try:
-                        if storage_provider == 'gdrive':
-                            logger.info('Calling migrate_to_google_drive')
-                            api.migrate_to_google_drive(
-                                polygon_id,
-                                settings.GOOGLE_DRIVE_CREDENTIALS_FILE,
-                                settings.GOOGLE_DRIVE_FOLDER_ID,
-                                problem_id
-                            )
-                        elif storage_provider == 'azure':
-                            logger.info('Calling migrate_to_azure_blob')
-                            api.migrate_to_azure_blob(
-                                polygon_id,
-                                settings.AZURE_STORAGE_ACCOUNT_URL,
-                                settings.AZURE_TENANT_ID,
-                                settings.AZURE_CLIENT_ID,
-                                settings.AZURE_USERNAME,
-                                settings.AZURE_PASSWORD,
-                                settings.AZURE_CONTAINER_NAME,
-                                problem_id
-                            )
-                        else:
-                            raise ValueError(f"Unsupported STORAGE_PROVIDER: '{storage_provider}'. Supported options: 'gdrive', 'azure'.")
+                        logger.info('Calling migrate_to_cloud_storage with provider=%s', storage.provider_name)
+                        api.migrate_to_cloud_storage(
+                            polygon_id,
+                            db_problem_id=problem_id,
+                            storage=storage,
+                        )
                         
-                        azure_blob_uploaded = True
-                        azure_blob_problem_id = problem_id
+                        cloud_storage_uploaded = True
+                        cloud_storage_problem_id = problem_id
                     except Exception as e:
                         logger.error('%s migration failed: %s', provider_display_name, e, exc_info=True)
                         context['error'] = f"{provider_display_name} migration failed: {str(e)}"
@@ -700,9 +691,8 @@ def index(request):
                 logger.error('Exception in index view: %s', e, exc_info=True)
                 if not context.get('error'):
                     context['error'] = f"Migration failed and all changes have been rolled back. Reason: {str(e)}"
-                # Compensate for Azure: attempt to delete any uploaded blobs if azure_blob_uploaded is True (pseudo-code)
-                if azure_blob_uploaded and azure_blob_problem_id and hasattr(api, 'delete_azure_blob'):
-                    api.delete_azure_blob(azure_blob_problem_id)
+                if cloud_storage_uploaded and cloud_storage_problem_id and hasattr(api, 'delete_azure_blob'):
+                    api.delete_azure_blob(cloud_storage_problem_id)
                 # Compensate for Redis: clear any cached test cases if needed
                 if hasattr(api, 'clear_test_cases_from_redis'):
                     api.clear_test_cases_from_redis(polygon_id)
