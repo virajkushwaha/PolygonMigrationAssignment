@@ -1,4 +1,7 @@
+
 # Issues Analysis
+
+Code issues and edge cases are based on the original assignment code. Product issues were tested on the modified application.
 
 ## Summary
 
@@ -25,12 +28,26 @@ While testing the application, I was able to fetch the Polygon problem successfu
 * It becomes difficult for the user to read and understand the output.
 * It affects the overall user experience.
 
-**Evidence**:
+**Testing Evidence**:
 
-screenshots\image.png
+- Polygon Problem ID: 208585
+- Action: Fetch Problem
+- Actual Result: Raw HTML tags are displayed in the problem details.
+
+![HTML Rendering Issue](screenshots/image.png)
+
+**Severity Rationale:**
+
+The problem can be fetched successfully, but the output is difficult to understand.
+
+**Priority Rationale:**
+
+I have given this first priority because the user experience is important and the user should be able to understand the problem before migration.
 
 **Suggested Fix**:
 I would improve the HTML rendering so that the output appears in a proper and readable format.
+
+**Verification:** Tested manually.
 
 ### [P2] Misleading Error Message During Problem Fetch
 
@@ -60,7 +77,6 @@ I entered Polygon Problem ID 999999999 and clicked on Fetch Problem. The applica
   the user did not request.
 - The error does not provide clear recovery instructions.
 
-
 **Severity Rationale:**
 
 The error message is misleading and makes it difficult for the user to understand the actual problem. However, no data loss was observed during testing, so Medium severity is reasonable.
@@ -77,7 +93,7 @@ database migration failures.
 
 **Screenshot:**
 
-`(screenshots\image copy.png)`
+![Misleading Error Message](<screenshots/image%20copy.png>)
 
 ### [P3] No Progress Bar During Test Case Migration
 
@@ -87,7 +103,7 @@ database migration failures.
 
 **Description**:
 
-While migrating test cases to Google Drive, I noticed that the application only shows a loading icon during the migration and a success message after completion. There is no information about how many test cases have been uploaded
+While migrating test cases to Google Drive, I noticed that the application only shows a loading icon during the migration and a success message after completion. There is no information about how many test cases have been uploaded.
 
 **Impact**:
 
@@ -96,7 +112,6 @@ While migrating test cases to Google Drive, I noticed that the application only 
 
 **Suggested Fix**:
 I would add a progress bar showing the total number of test cases and how many have been successfully uploaded.
-
 
 **Severity Rationale**:
 
@@ -113,9 +128,11 @@ Unlike P1 and P2, this issue mainly affects progress visibility during migration
 - Expected Result: Upload progress with completed and total test-case counts.
 - Actual Result: Only a loading icon is displayed during migration.
 
-**ScreenShot**
+**Screenshot**
 
-`(screenshots\image copy 2.png)`
+![Upload Progress Issue](<screenshots/image%20copy%202.png>)
+
+**Verification:** Tested manually.
 
 ---
 
@@ -158,6 +175,8 @@ I would divide the existing function into separate functions according to their 
 - migrate_test_cases_to_db()
 - migrate_to_cloud_storage()
 
+**Verification:** From reading the code.
+
 ---
 
 ### [C2] Multiple Responsibilities in PolygonAPI Class
@@ -172,7 +191,7 @@ The `PolygonAPI` class is not only handling API requests but also handling Redis
 Code Evidence:
 
 - _make_request() : Line 70
-- compile_custom_checker() :  Line 491
+- compile_custom_checker() : Line 491
 - migrate_to_azure_blob() : Line 734
 - store_test_cases_in_redis() : Line 841
 - get_test_cases_from_redis() : Line 888
@@ -197,11 +216,17 @@ I would divide the responsibilities into separate classes:
 
 I consider this a high-severity issue because adding more functionality to the same class will increase its complexity. Separating these responsibilities now will make it easier to maintain, test and troubleshoot the application across development, UAT and production environments.
 
+**Priority Rationale:**
+
+After improving the overall application structure in C1, I would separate the responsibilities in PolygonAPI to make debugging and testing easier before moving to model validation in C3.
+
+**Verification:** From reading the code.
+
 ### [C3] Missing Validation at Model Level
 
 **Severity**: High
 
-**Location**: `problems/models.py`
+**Location**: `problems/models.py:137-142`
 
 **Description**:
 
@@ -209,15 +234,16 @@ The `Meta` class in the `ProblemTestCase` model defines the sorting order but do
 
 **Code Evidence:**
 
-```
-class Meta:    ordering = ['problem', 'order']
+```python
+class Meta:
+    ordering = ['problem', 'order']
 ```
 
 **Impact**:
 
 * Test cases with duplicate order values may be stored in the database.
 * The test-case sequence may become ambiguous.
-* Identifying and modifying a specific test case becomes difficul
+* Identifying and modifying a specific test case becomes difficult.
 
 **Suggested Fix**:
 Add a `UniqueConstraint` on the combination of `problem` and `order` fields to prevent duplicate order values for the same problem at the database level.
@@ -228,6 +254,8 @@ Duplicate order values can affect database consistency and make test-case identi
 **Priority Rationale:**
 
 I have given this third priority because I consider improving the application structure and separating responsibilities, as discussed in C1 and C2, more important.
+
+**Verification:** From reading the code.
 
 ---
 
@@ -241,7 +269,9 @@ views.py:452–477 only filters and saves sample test cases. Since there are no 
 
 views.py:530–563 processes all 15 regular test cases during the separate test-case migration.
 
-If every test has non-empty input and output, all 15 are saved with is_sample=False. Otherwise, empty cases are skipped.
+If every test has non-empty input and output after stripping trailing whitespace, all 15 are saved with is_sample=False. Otherwise, empty cases are skipped.
+
+**Verification:** From reading the code.
 
 ---
 
@@ -255,6 +285,8 @@ Even if the application fetches the latest 12 test cases, it updates the first 1
 
 Therefore, the database can still contain 20 records.
 
+**Verification:** From reading the code.
+
 ---
 
 ### Q3
@@ -267,10 +299,22 @@ The slug field has a unique constraint in the database.
 
 Even though their Polygon IDs are different, the second migration fails due to the duplicate slug.
 
+**Verification:** From reading the code.
+
 ---
 
 ### Q4
 
 > When test cases are saved to the database via "Migrate Test Cases to DB", some data is intentionally discarded. What data is lost? Why might this cause problems?
 
-[Write your answer after checking original `views.py:532–563`, `polygon_api.py:373–378, 874–880`, and `models.py:132–142`.]
+- First, the code stores only the first 260 characters of input and output. If the test case contains more characters, the remaining data is lost.
+- The .rstrip() function removes spaces and newlines from the end of the input and output.
+- If the input or output is empty after stripping trailing whitespace, the test case is not stored in the database.
+- The original Polygon test-case index is replaced with a sequential order.
+- The manual flag is also not stored in the database.
+
+Due to these limitations, some test-case data may be lost or changed. This can affect the evaluation of solutions and make it difficult to identify and manage the original test cases.
+
+Code References: views.py:532–563, polygon_api.py:373–378, 874–880, models.py:132–142.
+
+**Verification:** From reading the code.
